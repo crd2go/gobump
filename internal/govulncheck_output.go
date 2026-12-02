@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -111,7 +112,7 @@ func govulncheckCommand(dir string) (string, error) {
 }
 
 // defaultCheckVulns runs govulncheck -json ./... in dir.
-// It captures stdout for parsing even when the command exits non-zero.
+// It captures stdout for parsing and stderr for reporting even when the command exits non-zero.
 func defaultCheckVulns(dir string) (VulnReport, error) {
 	bin, err := govulncheckCommand(dir)
 	if err != nil {
@@ -120,12 +121,20 @@ func defaultCheckVulns(dir string) (VulnReport, error) {
 	cmd := exec.Command(bin, "-json", "./...")
 	cmd.Dir = dir
 	var stdout bytes.Buffer
+	var stderr bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 	report, parseErr := parseVulnReport(&stdout)
 	if parseErr != nil {
+		_, _ = os.Stderr.Write(stderr.Bytes())
 		return VulnReport{}, parseErr
 	}
+
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 && len(report.Findings) == 0 && strings.Contains(stderr.String(), "no packages matched the provided patterns") {
+		return report, nil
+	}
+	_, _ = os.Stderr.Write(stderr.Bytes())
 	return report, runErr
 }
